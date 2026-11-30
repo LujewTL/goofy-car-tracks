@@ -24,7 +24,7 @@ Pick a player tab → build (pieces + obstacles) → TEST MY SECTION (optional) 
 
 ## Controls
 
-↑/W gas · ↓/S brake, reverse · ←→/A D steer · Shift boost · Space handbrake · R respawn · Esc back to the editor.
+↑/W gas · ↓/S brake, reverse · ←→/A D steer · Space handbrake (slide) · A/D also steer a little in the air · R respawn · Esc back to the editor.
 
 ## Self tests (headless browser, `--dump-dom`)
 

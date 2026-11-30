@@ -329,7 +329,7 @@ function keyInput() {
   const l = k('ArrowLeft') || k('KeyA'), r = k('ArrowRight') || k('KeyD');
   return {
     throttle: k('ArrowUp') || k('KeyW') ? 1 : 0, brake: k('ArrowDown') || k('KeyS') ? 1 : 0, steer: (l ? 1 : 0) - (r ? 1 : 0),
-    handbrake: k('Space'), boost: k('ShiftLeft') || k('ShiftRight'),
+    handbrake: k('Space'),
   };
 }
 
@@ -357,7 +357,7 @@ function startDrive(kind, again = false) {
   scene.add(car.mesh, g.group);
   const sim = new ObstacleSim(RAPIER, world, placeObstacles(a, S.obstacles), scene);
   drive = { kind, a, group: g.group, world, handles, car, sim, t: -3, raceT: 0, done: false, acc: 0, prog: 0, respawns: 0, stuck: 0, camYaw: startPose.th, finishSide: -1 };
-  camera.position.copy(car.state().pos).add(new THREE.Vector3(-Math.sin(startPose.th) * 8, 3.5, -Math.cos(startPose.th) * 8));
+  camera.position.copy(car.state().pos).add(new THREE.Vector3(-Math.sin(startPose.th) * 5, 2.2, -Math.cos(startPose.th) * 5));
 }
 
 function endWorld() {
@@ -424,14 +424,14 @@ function autopilot() {
   }
   const over = speed - vmax;
   return { throttle: over > -1 || (Math.abs(ang) > 0.45 && speed > 26) ? 0 : 1, brake: over > 2 ? 1 : 0,
-    steer: THREE.MathUtils.clamp(ang * 2.4, -1, 1), handbrake: false, boost: false };
+    steer: THREE.MathUtils.clamp(ang * 2.4, -1, 1), handbrake: false };
 }
 
 function physicsStep(input) {
   const d = drive, car = d.car;
   d.t += STEP;
   const racing = d.t >= 0 && !d.done;
-  const inp = racing ? input : { throttle: 0, brake: 0, steer: 0, handbrake: d.t < 0, boost: false };
+  const inp = racing ? input : { throttle: 0, brake: 0, steer: 0, handbrake: d.t < 0 };
   d.sim.step(d.t + 3, STEP, car);
   car.step(STEP, inp, h => d.handles.get(h));
   d.world.step();
@@ -464,9 +464,9 @@ function updateCamera(dt) {
   let dy = want - drive.camYaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
   drive.camYaw += dy * (1 - Math.exp(-5 * dt));
   const back = new THREE.Vector3(-Math.sin(drive.camYaw), 0, -Math.cos(drive.camYaw));
-  const desired = st.pos.clone().addScaledVector(back, 7.5).add(new THREE.Vector3(0, 3, 0));
+  const desired = st.pos.clone().addScaledVector(back, 5).add(new THREE.Vector3(0, 2, 0));
   camera.position.lerp(desired, 1 - Math.exp(-9 * dt));
-  camera.lookAt(st.pos.clone().add(new THREE.Vector3(0, 1, 0)));
+  camera.lookAt(st.pos.clone().add(new THREE.Vector3(0, 0.6, 0)));
   aimSun(st.pos, 70);
 }
 
@@ -474,7 +474,6 @@ function updateHud() {
   const d = drive;
   $('time').textContent = (d.done ? d.finalT : Math.max(0, d.raceT)).toFixed(3);
   $('speed').innerHTML = Math.round(Math.abs(d.car.speed) * 3.6) + '<small>KM/H</small>';
-  $('boost').firstElementChild.style.width = (d.car.boost * 100) + '%';
   const it = d.a.placed[d.car.lastGi];
   const sec = it && it.kind === 'section' ? it.section : -1;
   $('section').textContent = sec >= 0 ? SECTION_NAMES[sec] + "'S SECTION" : '';
@@ -523,6 +522,8 @@ function runAutotest() {
   if (pipe) S.sections = [[{ shape: 'straight', profile: 'road' }, ...Array(7).fill({ shape: 'straight', profile: 'half' })], [], [], []];
   // ?obtest=<type>: one obstacle in the middle of a straight road, driven straight through.
   const obtest = params.get('obtest');
+  const hb = params.get('hb');
+  if (hb) S.sections = [Array(8).fill({ shape: 'straight', profile: 'road' }), [], [], []];
   if (obtest) {
     S.sections = [[0, 1, 2, 3].map(() => ({ shape: 'straight', profile: 'road' })), [], [], []];
     S.obstacles = [[{ type: obtest, tile: 1, x: +(params.get('ox') || 0), y: 0, z: 10, th: 0 }], [], [], []];
@@ -533,12 +534,13 @@ function runAutotest() {
   const pt = { maxRise: 0, minUp: 1, air: 0, baseY: null };
   const pipeInput = () => {
     const t = drive.t, s = +(params.get('steer') || 0.6), at = +(params.get('at') || 3);
-    return { throttle: 1, brake: 0, steer: t > at && t < at + s ? 1 : 0, handbrake: false, boost: false };
+    return { throttle: 1, brake: 0, steer: t > at && t < at + s ? 1 : 0, handbrake: false };
   };
   const chunk = () => {
     for (let i = 0; i < 1200 && !drive.done && drive.t < maxT; i++) {
-      physicsStep(pipe ? pipeInput() : obtest ? { throttle: 1, brake: 0, steer: 0, handbrake: false, boost: false } : autopilot());
-      if (obtest && drive.t > 0) { const st = drive.car.state(), lv = drive.car.body.linvel(); pt.ob ||= { maxY: -9, maxSide: 0, minKmh: 999, maxKmh: 0, z0: null }; const o = pt.ob; if (o.z0 === null) o.z0 = st.pos.y; o.maxY = Math.max(o.maxY, st.pos.y - o.z0); o.maxSide = Math.max(o.maxSide, Math.abs(st.pos.x)); const k = Math.hypot(lv.x, lv.z) * 3.6; if (st.pos.z > 52 && st.pos.z < 75) { o.minKmh = Math.min(o.minKmh, k); o.maxKmh = Math.max(o.maxKmh, k); } }
+      physicsStep(hb ? { throttle: 1, brake: 0, steer: drive.t > 2 && drive.t < 3 ? 1 : 0, handbrake: hb === '1' && drive.t > 2 && drive.t < 3 } : pipe ? pipeInput() : obtest ? { throttle: 1, brake: 0, steer: params.has('airsteer') && !drive.car.grounded ? 1 : 0, handbrake: false } : autopilot());
+      if (hb && drive.t > 1.99 && drive.t < 3.6 && Math.round(drive.t * 120) % 12 === 0) { const lv = drive.car.body.linvel(), f = drive.car.fwd(); const slip = Math.atan2(f.x * lv.z - f.z * lv.x, f.x * lv.x + f.z * lv.z); (pt.hb ||= []).push([+drive.t.toFixed(1), Math.round(Math.hypot(lv.x, lv.z) * 3.6), Math.round(slip * 57.3), Math.round(Math.atan2(f.x, f.z) * 57.3), drive.car.grounded]); }
+      if (obtest && drive.t > 0) { const st = drive.car.state(), lv = drive.car.body.linvel(); pt.ob ||= { maxY: -9, maxSide: 0, minKmh: 999, maxKmh: 0, z0: null }; const o = pt.ob; if (o.z0 === null) o.z0 = st.pos.y; o.maxY = Math.max(o.maxY, st.pos.y - o.z0); if (!(o.landed)) o.maxSide = Math.max(o.maxSide, Math.abs(st.pos.x)); if (o.wasAir && drive.car.grounded) o.landed = 1; if (!drive.car.grounded && st.pos.y - o.z0 > 1) o.wasAir = 1; const k = Math.hypot(lv.x, lv.z) * 3.6; if (st.pos.z > 52 && st.pos.z < 75) { o.minKmh = Math.min(o.minKmh, k); o.maxKmh = Math.max(o.maxKmh, k); } }
       if (i % 120 === 0) samples.push(Math.round(Math.abs(drive.car.speed) * 3.6));
       if (pipe && drive.t > 0) {
         const st = drive.car.state();
@@ -563,6 +565,7 @@ function runAutotest() {
       stuckOn: (() => { const gi = drive.a.line[drive.prog].gi; const p = drive.a.placed[gi]; return [gi, p.kind, JSON.stringify(p.t), drive.a.placed[gi - 1] && JSON.stringify(drive.a.placed[gi - 1].t), drive.a.placed[gi + 1] && JSON.stringify(drive.a.placed[gi + 1].t)]; })(),
       avgKmh: Math.round(samples.reduce((x, y) => x + y, 0) / Math.max(1, samples.length)), maxKmh: Math.max(...samples),
     };
+    if (hb) res.hb = pt.hb;
     if (obtest) res.ob = Object.fromEntries(Object.entries(pt.ob).map(([k, v]) => [k, +(+v).toFixed(1)]));
     if (pipe) Object.assign(res, { maxRise: +pt.maxRise.toFixed(2), minUpY: +pt.minUp.toFixed(2), airSeconds: +pt.air.toFixed(2), endUpY: +drive.car.state().up.y.toFixed(2), trace: pt.trace });
     const pre = document.createElement('pre'); pre.id = 'result'; pre.textContent = JSON.stringify(res);

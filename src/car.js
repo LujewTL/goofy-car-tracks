@@ -7,21 +7,25 @@ import * as THREE from 'three';
 
 export const CAR = {
   mass: 1000, gravity: 24,
-  ball: 0.4,                                   // collision shape (slides along walls)
-  wheels: [[0.66, 0, 1.0, true], [-0.66, 0, 1.0, true], [0.66, 0, -0.98, false], [-0.66, 0, -0.98, false]],
-  rest: 0.45, radius: 0.3, spring: 30000, damper: 3000,
-  accel: 30, top: 58, boostAccel: 26, boostTop: 76, reverse: 14, reverseTop: 15, brake: 42, coast: 3, drag: 0.001,
+  ball: 0.24,                                   // collision shape (slides along walls)
+  wheels: [[0.4, 0, 0.6, true], [-0.4, 0, 0.6, true], [0.4, 0, -0.59, false], [-0.4, 0, -0.59, false]],
+  rest: 0.27, radius: 0.18, spring: 60000, damper: 3800,
+  accel: 30, top: 58, padTop: 76, reverse: 14, reverseTop: 15, brake: 42, coast: 3, drag: 0.001,
   turn: 2.4,            // max turn rate (rad/s)
   turnHigh: 0.5,        // share of the turn rate left at top speed
   steerRate: 7,
-  grip: 16, hbGrip: 2.5, hbTurn: 1.35, stunGrip: 5,
+  grip: 16, stunGrip: 5,
+  hbGrip: 1.6,          // handbrake: sideways grip while held (slides)
+  hbTurn: 1.6,          // handbrake: turns this much harder
+  hbBrake: 5,           // handbrake: speed it scrubs off (m/s per s)
+  gripReturn: 5,        // how fast grip comes back after the handbrake (per s)
+  airTurn: 0.25,        // left/right steering in the air (rad/s)
   stick: 0.006,         // downforce, keeps the car on pipe walls at speed
   wallSpeed: 12,        // slower than this on a steep wall = fall off it
   align: 45,            // how fast the car follows the surface
   airAlign: 3.2,        // how fast it rights itself in the air
   hug: 70,              // extra pull-down when the car pops off a crest
   lipLaunch: 20,        // max upward speed off a pipe lip (~8 units of air)
-  boostDrain: 0.4, boostFill: 0.14,
 };
 
 const X = new THREE.Vector3(1, 0, 0), Y = new THREE.Vector3(0, 1, 0), Z = new THREE.Vector3(0, 0, 1);
@@ -33,10 +37,10 @@ export class Car {
     const body = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic()
       .setTranslation(pose.x, pose.y + 1, pose.z)
       .lockRotations().setCcdEnabled(true).setCanSleep(false));
-    this.collider = world.createCollider(RAPIER.ColliderDesc.ball(CAR.ball).setTranslation(0, 0.2, 0)
+    this.collider = world.createCollider(RAPIER.ColliderDesc.ball(CAR.ball).setTranslation(0, 0.12, 0)
       .setMass(CAR.mass).setFriction(0).setRestitution(0.1), body);
     this.body = body;
-    this.steer = 0; this.boost = 1;
+    this.steer = 0; this.grip = CAR.grip;
     this.grounded = 0; this.lastGi = 0; this.speed = 0;
     this.stun = 0; this.spin = 0; this.padBoost = 0;
     this.wheelOffset = [CAR.rest, CAR.rest, CAR.rest, CAR.rest];
@@ -62,7 +66,7 @@ export class Car {
     if (dv.y > 1) this.launched = true;
   }
 
-  // input: {throttle, brake, steer(+1 left, -1 right), handbrake, boost}
+  // input: {throttle, brake, steer(+1 left, -1 right), handbrake}
   step(dt, input, trackOf) {
     const b = this.body, R = this.R;
     const t = b.translation();
@@ -106,7 +110,7 @@ export class Car {
     if (n && sp > 3) {
       const dir = v.clone().divideScalar(sp);
       const reach = Math.max(1.4, sp * dt * 6);
-      const from = pos.clone().addScaledVector(down, 0.25);
+      const from = pos.clone().addScaledVector(down, 0.15);
       const hit = this.world.castRayAndGetNormal(new R.Ray(from, dir), reach, true, undefined, undefined, this.collider);
       if (hit) {
         const hn = new THREE.Vector3(hit.normal.x, hit.normal.y, hit.normal.z);
@@ -120,15 +124,13 @@ export class Car {
       b.applyImpulse(n.clone().multiplyScalar(CAR.mass * 6 * dt), true);
       grounded = 0; n = null;
     }
-    this.dbg = { wheels: this.wheelOffset.map(x => +x.toFixed(2)), n: n ? [+n.x.toFixed(2), +n.y.toFixed(2)] : null, snap, v: [+v.x.toFixed(1), +v.y.toFixed(1), +v.z.toFixed(1)], lift: Math.round(lift) };
     this.grounded = grounded;
     // Springs: add their push to the velocity we set below (an impulse would be overwritten).
     if (grounded) { v.addScaledVector(up, lift * dt / CAR.mass); b.setLinvel(v, true); }
 
     this.steer += THREE.MathUtils.clamp(input.steer - this.steer, -CAR.steerRate * dt, CAR.steerRate * dt);
-    const boosting = input.boost && this.boost > 0;
     const padding = this.padBoost > 0;
-    const top = boosting || padding ? CAR.boostTop : CAR.top;
+    const top = padding ? CAR.padTop : CAR.top;
     const stunned = this.stun > 0;
 
     if (grounded) {
@@ -153,11 +155,13 @@ export class Car {
       if (input.throttle > 0) a = vF < -0.5 ? CAR.brake : CAR.accel * Math.max(0, 1 - vF / top);
       else if (input.brake > 0) a = vF > 0.5 ? -CAR.brake : -CAR.reverse * Math.max(0, 1 + vF / CAR.reverseTop);
       else a = -THREE.MathUtils.clamp(vF * 4, -CAR.coast, CAR.coast);
-      if (boosting && vF < top) a += CAR.boostAccel;
       if (padding && vF < top) a += 45;
+      if (input.handbrake) vF -= Math.sign(vF) * Math.min(Math.abs(vF), CAR.hbBrake * dt);
       vF += a * dt;
-      const grip = stunned ? CAR.stunGrip : input.handbrake ? CAR.hbGrip : CAR.grip;
-      vS *= Math.exp(-grip * dt);
+      // Grip drops at once on the handbrake and comes back smoothly after it.
+      const want = stunned ? CAR.stunGrip : input.handbrake ? CAR.hbGrip : CAR.grip;
+      this.grip = want < this.grip ? want : this.grip + (want - this.grip) * (1 - Math.exp(-CAR.gripReturn * dt));
+      vS *= Math.exp(-this.grip * dt);
 
       const speedK = Math.min(1, Math.abs(vF) / 6);
       const highK = 1 - (1 - CAR.turnHigh) * Math.min(1, Math.abs(vF) / CAR.top);
@@ -191,6 +195,14 @@ export class Car {
         const below = this.world.castRay(new R.Ray(pos, { x: 0, y: -1, z: 0 }), 5, true, undefined, undefined, this.collider);
         if (below) { v.y -= CAR.hug * dt; b.setLinvel(v, true); }
       }
+      // A little left/right steering in the air: turns the flight path and the car.
+      if (input.steer) {
+        const a = input.steer * CAR.airTurn * dt, ca = Math.cos(a), sa = Math.sin(a);
+        const x = v.x * ca + v.z * sa, z = -v.x * sa + v.z * ca;
+        v.x = x; v.z = z; b.setLinvel(v, true);
+        this.q.premultiply(new THREE.Quaternion().setFromAxisAngle(Y, a));
+        fwd = this.fwd3;
+      }
       // In the air: settle upright, nose follows the flight path.
       const vh = new THREE.Vector3(v.x, 0, v.z);
       let h;
@@ -201,14 +213,11 @@ export class Car {
       const pitch = THREE.MathUtils.clamp(Math.atan2(v.y, Math.max(vh.length(), 1)), -0.5, 0.5);
       const want = new THREE.Quaternion().setFromAxisAngle(Y, yaw).multiply(new THREE.Quaternion().setFromAxisAngle(X, -pitch));
       this.q.slerp(want, 1 - Math.exp(-CAR.airAlign * dt));
-      if (boosting) b.applyImpulse(this.fwd().multiplyScalar(CAR.mass * CAR.boostAccel * dt), true);
       this.speed = v.dot(this.fwd());
     }
     this.q.normalize();
     b.applyImpulse(v.clone().multiplyScalar(-CAR.drag * v.length() * CAR.mass * dt), true);
 
-    if (boosting) this.boost = Math.max(0, this.boost - CAR.boostDrain * dt);
-    else if (!input.boost) this.boost = Math.min(1, this.boost + CAR.boostFill * dt);
     this.stun = Math.max(0, this.stun - dt);
     this.padBoost = Math.max(0, this.padBoost - dt);
     if (this.stun <= 0) this.spin = 0;
@@ -234,10 +243,11 @@ export class Car {
 
 function carMesh(color) {
   const g = new THREE.Group();
+  const shell = new THREE.Group(); shell.scale.setScalar(0.6); g.add(shell);
   const paint = new THREE.MeshStandardMaterial({ color, roughness: 0.35, metalness: 0.3 });
   const dark = new THREE.MeshStandardMaterial({ color: 0x15171b, roughness: 0.6 });
   const glass = new THREE.MeshStandardMaterial({ color: 0x223344, roughness: 0.15, metalness: 0.5 });
-  const add = (geo, mat, x, y, z) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = true; g.add(m); return m; };
+  const add = (geo, mat, x, y, z) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = true; shell.add(m); return m; };
   add(new THREE.BoxGeometry(1.45, 0.42, 3.0), paint, 0, 0.05, 0);
   add(new THREE.BoxGeometry(1.2, 0.38, 1.4), glass, 0, 0.44, -0.2);
   add(new THREE.BoxGeometry(1.5, 0.09, 0.38), dark, 0, 0.42, -1.38);       // spoiler
@@ -247,14 +257,14 @@ function carMesh(color) {
   add(new THREE.BoxGeometry(0.3, 0.11, 0.04), lamp, 0.45, 0.08, 1.51);
   add(new THREE.BoxGeometry(0.3, 0.11, 0.04), lamp, -0.45, 0.08, 1.51);
   const wheels = [];
-  const tyreGeo = new THREE.CylinderGeometry(CAR.radius, CAR.radius, 0.26, 18);
+  const tyreGeo = new THREE.CylinderGeometry(CAR.radius, CAR.radius, 0.16, 18);
   tyreGeo.rotateZ(Math.PI / 2);
   const rimMat = new THREE.MeshStandardMaterial({ color: 0xcfd3d8, metalness: 0.6, roughness: 0.3 });
   for (const [wx, wy, wz] of CAR.wheels) {
     const holder = new THREE.Group();
     const spin = new THREE.Group();
     const tyre = new THREE.Mesh(tyreGeo, dark); tyre.castShadow = true;
-    const rim = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.34, 0.08), rimMat);
+    const rim = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.2, 0.05), rimMat);
     spin.add(tyre, rim);
     holder.add(spin);
     holder.position.set(wx, wy - CAR.rest, wz);
